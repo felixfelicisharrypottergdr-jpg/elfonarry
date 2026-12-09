@@ -1,4 +1,5 @@
 <!-- v95 — 09/12/2026: dopo accredito il PG si richiude e la pagina torna all’intestazione del PG appena chiuso, anche con ridimensionamento iframe; nessuna modifica a calcoli o Firebase. -->
+<!-- v96 — 09/12/2026: limiti Parametri Sociali allineati: Popolarità/Stima min 1, Bontà/Malvagità/Virtuosi/Sinistri min 0, Prestigio 0–71 (anche variazioni extra e transazioni); codice Scheda corregge eventuali valori fuori soglia. Mantiene chiusura e scroll v95. -->
 <!-- v94 — 03/11/2026: PP Staff Token storici sommati alla Scheda senza blocco debito pendente; recupero sicuro anche con valore Firebase disallineato; Registro mensile include PP ST recuperati successivamente. -->
 <!-- v93 — 03/11/2026: recupero ST compatibile con debito PP, Scheda storica generata senza campi vuoti, storico ST incorporato nella Scheda cumulativa dei nuovi mesi e confermato atomicamente. -->
 <!-- v92 — 03/11/2026: Schede Valori cumulative per più mesi da accreditare; conferma atomica degli accrediti sottostanti. Mantiene ST v91. -->
@@ -617,9 +618,9 @@
   function txOptionalStaffNum(v){if(v===null||v===undefined||String(v).trim()==="")return null;var n=Number(String(v).replace(",","."));return Number.isFinite(n)?n:null;}
   function txNormalizeStaffValues(tipo,raw){
     var defs=tipo==="adulto"?[
-      {key:"galeoni",min:0},{key:"pp",min:0},{key:"popolarita"},{key:"prestigio",min:0,max:100},{key:"virtuosi",min:0,max:30},{key:"sinistri",min:0,max:30}
+      {key:"galeoni",min:0},{key:"pp",min:0},{key:"popolarita",min:1},{key:"prestigio",min:0,max:71},{key:"virtuosi",min:0,max:30},{key:"sinistri",min:0,max:30}
     ]:[
-      {key:"galeoni",min:0},{key:"pp",min:0},{key:"popolarita"},{key:"stima"},{key:"bonta",min:0,max:30},{key:"malvagita",min:0,max:30}
+      {key:"galeoni",min:0},{key:"pp",min:0},{key:"popolarita",min:1},{key:"stima",min:1},{key:"bonta",min:0,max:30},{key:"malvagita",min:0,max:30}
     ],out={};raw=raw||{};
     for(var i=0;i<defs.length;i++){var d=defs[i],v=Object.prototype.hasOwnProperty.call(raw,d.key)?txOptionalStaffNum(raw[d.key]):null;if(v!==null){if(Number.isFinite(d.min))v=Math.max(d.min,v);if(Number.isFinite(d.max))v=Math.min(d.max,v);v=Math.round(v*100)/100;}out[d.key]=v;}
     return out;
@@ -1605,16 +1606,16 @@
     if(tipo==="adulto"){return [
       {key:"galeoni",label:"Galeoni",step:1,min:0,kind:"resource",required:true},
       {key:"pp",label:"Punti Post",step:.5,min:0,kind:"resource",required:true},
-      {key:"popolarita",label:"Popolarità",step:.5,kind:"social",required:true},
-      {key:"prestigio",label:"Prestigio",step:.5,min:0,max:100,kind:"social",required:false},
+      {key:"popolarita",label:"Popolarità",step:.5,min:1,kind:"social",required:true},
+      {key:"prestigio",label:"Prestigio",step:.5,min:0,max:71,kind:"social",required:false},
       {key:"virtuosi",label:"Punti Virtuosi",step:.5,min:0,max:30,kind:"social",required:true},
       {key:"sinistri",label:"Punti Sinistri",step:.5,min:0,max:30,kind:"social",required:true}
     ];}
     return [
       {key:"galeoni",label:"Galeoni",step:1,min:0,kind:"resource",required:true},
       {key:"pp",label:"Punti Post",step:.5,min:0,kind:"resource",required:true},
-      {key:"popolarita",label:"Popolarità",step:.5,kind:"social",required:true},
-      {key:"stima",label:"Stima dei Docenti",step:.5,kind:"social",required:true},
+      {key:"popolarita",label:"Popolarità",step:.5,min:1,kind:"social",required:true},
+      {key:"stima",label:"Stima dei Docenti",step:.5,min:1,kind:"social",required:true},
       {key:"bonta",label:"Punti Bontà",step:.5,min:0,max:30,kind:"social",required:true},
       {key:"malvagita",label:"Punti Malvagità",step:.5,min:0,max:30,kind:"social",required:true}
     ];
@@ -1863,6 +1864,21 @@
   function buildUpdatedSheetCode(tipo,state,record,mese,posts){
     if(!state||!state.parsed||!state.parsed.ok||!state.raw)return {ok:false,code:"",changed:[]};
     var parts=changedStaffParts(record),repls=[],missing=[];
+    /* Se la Scheda di partenza contiene già un valore fuori dai limiti,
+       riscrivilo anche quando la variazione netta del mese è 0.
+       Altrimenti la normalizzazione visuale potrebbe lasciare in Forum
+       il vecchio valore illegale (es. Popolarità 0, Prestigio 75). */
+    var sheetDefs=staffFieldDefs(tipo),present={};
+    for(var bi=0;bi<parts.length;bi++)present[parts[bi].key]=true;
+    for(var bd=0;bd<sheetDefs.length;bd++){
+      var field=sheetDefs[bd],position=state.parsed.positions[field.key];
+      var original=position?parseSheetValueToken(position.token):null;
+      var target=optionalNum(record.after&&record.after[field.key]);
+      if(position&&original!==null&&target!==null&&Math.abs(original-target)>.001&&!present[field.key]){
+        parts.push({key:field.key,label:field.label,after:target,net:0,normalizedFromSheet:true});
+        present[field.key]=true;
+      }
+    }
     for(var i=0;i<parts.length;i++){
       var pos=state.parsed.positions[parts[i].key];if(!pos){missing.push(parts[i].label);continue;}
       repls.push({start:pos.start,end:pos.end,text:fmtSheetCodeNum(parts[i].after,pos.token),key:parts[i].key,label:parts[i].label});
@@ -1904,11 +1920,9 @@
   function monthlyPrestigeActivity(postCount,beforePrestigio){
     var n=Math.max(0,parseInt(postCount,10)||0),b=optionalNum(beforePrestigio);
     if(b===null)return 0;
-    if(n<=3)return -1;
-    /* Con almeno 4 Post il gioco attivo assegna fino a +1 Prestigio,
-       ma la componente automatica non può mai portare il valore oltre 71.
-       Gli aumenti ONGame restano separati e vengono inseriti manualmente
-       dal Narratore come variazione extra. */
+    if(n<=3)return Math.max(-1,-b);
+    /* L'attività mensile non può portare il Prestigio sotto 0 né sopra 71.
+       Il tetto a 71 vale anche per le variazioni extra manuali. */
     if(b>=71)return 0;
     return Math.round(Math.min(1,Math.max(0,71-b))*100)/100;
   }
@@ -2663,7 +2677,7 @@
   function createNumberInput(def,value){var inp=el("input");inp.type="number";inp.step=String(def.step||1);if(Number.isFinite(def.min))inp.min=String(def.min);if(Number.isFinite(def.max))inp.max=String(def.max);if(value!==null&&value!==undefined&&Number.isFinite(Number(value)))inp.value=String(value);return inp;}
   function readInputsByDefs(defs,inputs){var o={};for(var i=0;i<defs.length;i++)o[defs[i].key]=optionalNum(inputs[defs[i].key]&&inputs[defs[i].key].value);return o;}
   function makeExtraInputs(tipo){var defs=staffFieldDefs(tipo),wrap=el("div","staff-grid"),inputs={};for(var i=0;i<defs.length;i++){var d=defs[i],cell=el("div"),lab=el("label",null,(d.kind==="resource"?"Extra ":"Variazione extra ")+d.label+" (+/−)");var inp=createNumberInput({step:d.step},0);inputs[d.key]=inp;cell.appendChild(lab);cell.appendChild(inp);wrap.appendChild(cell);}return {wrap:wrap,inputs:inputs};}
-  function renderCalcPreview(holder,tipo,record){holder.innerHTML="";var socialMsg="Post validi: <b>"+record.postCount+"</b> · Parametri Sociali: <b>"+fmtSigned(record.decay)+"</b>";if(tipo==="adulto"&&optionalNum(record.before&&record.before.prestigio)!==null){var pa=Number.isFinite(Number(record.prestigeActivity))?Number(record.prestigeActivity):monthlyPrestigeActivity(record.postCount,record.before&&record.before.prestigio);socialMsg+=" · Prestigio da attività: <b>"+fmtSigned(pa)+"</b>";}holder.appendChild(el("span","calc-line",socialMsg));if(prestigeThresholdReached(record)){holder.appendChild(el("span","calc-line","<b>Soglia massima Prestigio raggiunta</b>: il bonus mensile automatico viene limitato al valore massimo 71. Eventuali aumenti per meriti ONGame vanno inseriti manualmente come variazione extra."));}holder.appendChild(el("span","calc-line","Guadagno automatico: <b>+"+fmtStaffNum(record.earnedG)+" Galeoni</b>"+(record.earnedPP?" · <b>+"+fmtStaffNum(record.earnedPP)+" Punti Post</b>":"")));if(record.staffTokenPP){holder.appendChild(el("span","st-month-note","✓ Staff Token riscattati e verificati: <b>+"+record.staffTokenPP+" PP</b> (già compresi nel totale)."));}var defs=staffFieldDefs(tipo);for(var i=0;i<defs.length;i++){var d=defs[i],b=optionalNum(record.before[d.key]),a=optionalNum(record.after[d.key]);if(b===null||a===null)continue;var debt=recordDebtSettlement(record,d.key);if(debt){holder.appendChild(el("span","calc-line",registryDisplayLabel(d.key,d.label)+": <b>"+changeFormula(record,d.key)+"</b> · <b>Debito estinto!</b>"));continue;}var automatic=(d.kind==="social"?(tipo==="adulto"&&d.key==="prestigio"?(Number.isFinite(Number(record.prestigeActivity))?Number(record.prestigeActivity):monthlyPrestigeActivity(record.postCount,b)):record.decay):(d.key==="galeoni"?record.earnedG:(d.key==="pp"?record.earnedPP:0))),extra=optionalNum(record.extra[d.key])||0,net=recordNet(record,d.key),detail=(d.kind==="social"?fmtSigned(automatic)+" automatico da post":fmtSigned(automatic))+(extra?" "+fmtSigned(extra)+" extra":"");if(Math.abs(net-(automatic+extra))>.00001)detail+=" · netto "+fmtSigned(net)+" dopo il limite";holder.appendChild(el("span","calc-line",registryDisplayLabel(d.key,d.label)+": <b>"+fmtStaffNum(b)+" → "+fmtStaffNum(a)+"</b> ("+detail+")"));}}
+  function renderCalcPreview(holder,tipo,record){holder.innerHTML="";var socialMsg="Post validi: <b>"+record.postCount+"</b> · Variazione sociale di base: <b>"+fmtSigned(record.decay)+"</b> (senza superare i limiti)";if(tipo==="adulto"&&optionalNum(record.before&&record.before.prestigio)!==null){var pa=Number.isFinite(Number(record.prestigeActivity))?Number(record.prestigeActivity):monthlyPrestigeActivity(record.postCount,record.before&&record.before.prestigio);socialMsg+=" · Prestigio da attività: <b>"+fmtSigned(pa)+"</b>";}holder.appendChild(el("span","calc-line",socialMsg));if(prestigeThresholdReached(record)){holder.appendChild(el("span","calc-line","<b>Soglia massima Prestigio raggiunta</b>: il bonus mensile automatico viene limitato al valore massimo 71. Anche le variazioni extra rispettano il limite massimo di 71."));}holder.appendChild(el("span","calc-line","Guadagno automatico: <b>+"+fmtStaffNum(record.earnedG)+" Galeoni</b>"+(record.earnedPP?" · <b>+"+fmtStaffNum(record.earnedPP)+" Punti Post</b>":"")));if(record.staffTokenPP){holder.appendChild(el("span","st-month-note","✓ Staff Token riscattati e verificati: <b>+"+record.staffTokenPP+" PP</b> (già compresi nel totale)."));}var defs=staffFieldDefs(tipo);for(var i=0;i<defs.length;i++){var d=defs[i],b=optionalNum(record.before[d.key]),a=optionalNum(record.after[d.key]);if(b===null||a===null)continue;var debt=recordDebtSettlement(record,d.key);if(debt){holder.appendChild(el("span","calc-line",registryDisplayLabel(d.key,d.label)+": <b>"+changeFormula(record,d.key)+"</b> · <b>Debito estinto!</b>"));continue;}var automatic=(d.kind==="social"?(tipo==="adulto"&&d.key==="prestigio"?(Number.isFinite(Number(record.prestigeActivity))?Number(record.prestigeActivity):monthlyPrestigeActivity(record.postCount,b)):record.decay):(d.key==="galeoni"?record.earnedG:(d.key==="pp"?record.earnedPP:0))),extra=optionalNum(record.extra[d.key])||0,net=recordNet(record,d.key),detail=(d.kind==="social"?fmtSigned(automatic)+" automatico da post":fmtSigned(automatic))+(extra?" "+fmtSigned(extra)+" extra":"");if(Math.abs(net-(automatic+extra))>.00001)detail+=" · netto "+fmtSigned(net)+" dopo il limite";holder.appendChild(el("span","calc-line",registryDisplayLabel(d.key,d.label)+": <b>"+fmtStaffNum(b)+" → "+fmtStaffNum(a)+"</b> ("+detail+")"));}}
   function applyErrorMessage(code){if(code==="rename-target-exists")return "Il nuovo nome è già utilizzato o possiede già dati collegati: scegli un altro nome oppure controlla prima il database.";if(code==="invalid-name")return "Nome non valido. Inserisci un nome non vuoto, senza / e non più lungo di 160 caratteri.";if(code==="same-name")return "Il nuovo nome coincide con quello attuale.";if(code==="rename-rules-required")return "La rinomina è stata annullata senza perdere dati: le Rules Firebase devono prima consentire al Narratore di migrare i riferimenti Medimagia/Staff Token. Pubblica le Rules aggiornate, ricarica il pannello e riprova.";if(code==="rename-cleanup-partial")return "Il nuovo nome è stato creato e i collegamenti sono stati migrati, ma la pulizia finale del vecchio nome non si è completata. Non rinominare di nuovo: ricarica e controlla entrambi i nomi.";if(code==="sheet-not-read")return "Prima incolla la Scheda Valori e clicca «Leggi Scheda e avvia i calcoli».";if(code==="sheet-not-generated")return "Prima completa il calcolo e genera il codice Scheda aggiornato per questo mese.";if(code==="stale-values")return "I valori usati per questo calcolo non coincidono più con la base prevista. Rileggi la Scheda Valori e riprova.";if(code==="stale-pg")return "La Camera Blindata del PG è cambiata dopo l’ultimo caricamento del pannello. L’accredito è stato annullato: aggiorna l’elenco e ricontrolla Post, Galeoni e PP prima di riprovare.";if(code==="month-now-exists")return "Nel frattempo il PG ha creato una Camera Blindata per questo mese: l’accredito a 0 Post è stato annullato. Aggiorna il pannello e usa la CB appena creata.";if(code==="already-applied")return "Questo mese risulta già applicato ai valori correnti.";if(code==="invalid-recovery"||code==="already-recovered"||code==="usage-changed"||code==="duplicate-usage")return "I riscatti ST sono cambiati o risultano già recuperati: aggiorna la pagina, verifica lo storico e rigenera la Scheda prima di confermare.";if(code==="same-month-applied")return "Per questo PG esiste già un accredito Staff applicato allo stesso mese.";if(code==="out-of-order")return "Non puoi applicare automaticamente un mese precedente all'ultimo già accreditato. Se devi ricostruire lo storico, gestisci prima gli accrediti successivi e poi rileggi la Scheda Valori corretta.";if(code==="not-last")return "Puoi revocare con ripristino automatico soltanto l'ultimo mese applicato. Revoca prima eventuali mesi successivi.";return "Operazione non riuscita. Ricarica il pannello e riprova.";}
   function appendSheetCodeReader(card,pgEntry,accreditiCollection,accreditiData){
     var tipo=accreditiCollection==="accrediti_adulti"?"adulto":"studente",st=localSheetState(pgEntry.id),wrap=el("div","sheet-code-reader");
