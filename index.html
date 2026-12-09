@@ -1,3 +1,4 @@
+<!-- v95 — 09/12/2026: dopo accredito il PG si richiude e la pagina torna all’intestazione del PG appena chiuso, anche con ridimensionamento iframe; nessuna modifica a calcoli o Firebase. -->
 <!-- v94 — 03/11/2026: PP Staff Token storici sommati alla Scheda senza blocco debito pendente; recupero sicuro anche con valore Firebase disallineato; Registro mensile include PP ST recuperati successivamente. -->
 <!-- v93 — 03/11/2026: recupero ST compatibile con debito PP, Scheda storica generata senza campi vuoti, storico ST incorporato nella Scheda cumulativa dei nuovi mesi e confermato atomicamente. -->
 <!-- v92 — 03/11/2026: Schede Valori cumulative per più mesi da accreditare; conferma atomica degli accrediti sottostanti. Mantiene ST v91. -->
@@ -1282,6 +1283,32 @@
   function openOnlyPg(pgId){
     Object.keys(openPgCards).forEach(function(id){ openPgCards[id]=false; });
     if(pgId!=null && String(pgId)!==""){ openPgCards[String(pgId)]=true; }
+  }
+  /* v95 — Prima di accreditare si sta leggendo una scheda molto lunga. Quando
+     il PG viene chiuso e il pannello ricreato, il vecchio punto di scroll
+     non indica più lo stesso contenuto. Riposizioniamo sull'intestazione
+     appena chiusa, non sul vecchio offset in pixel. scrollIntoView risale
+     anche i contenitori scrollabili/iframe quando il browser lo permette. */
+  var pgCreditScrollTicket=0;
+  function restoreClosedPgPosition(pgId,accreditiCollection){
+    var ticket=++pgCreditScrollTicket,pgKey=String(pgId||""),coll=String(accreditiCollection||"");
+    function align(){
+      if(ticket!==pgCreditScrollTicket||openPgCards[pgKey])return;
+      var buttons=document.querySelectorAll("button.pg-card-summary"),header=null;
+      for(var i=0;i<buttons.length;i++){
+        if(buttons[i].dataset.pgId===pgKey&&buttons[i].dataset.pgCollection===coll){header=buttons[i];break;}
+      }
+      if(!header||!header.isConnected)return;
+      /* Il focus del checkbox scompare con il render. Un nuovo focus senza
+         preventScroll potrebbe causare un altro salto. */
+      try{header.focus({preventScroll:true});}catch(e){/* focus facoltativo */}
+      try{header.scrollIntoView({block:"start",inline:"nearest",behavior:"instant"});}
+      catch(e){header.scrollIntoView(true);}
+    }
+    /* Primo allineamento al nuovo layout, secondo dopo il messaggio che
+       ridimensiona l'iframe nel Forum (debounce del resizer: 40 ms). */
+    requestAnimationFrame(align);
+    setTimeout(align,110);
   }
   var pgActiveTabs = {};
   var pgMonthFilters = {};
@@ -2764,7 +2791,7 @@
       var entry=zeroAppliedEntry(),existing=entry?entry.record:null,rk=zeroMonthRecordKey(zs.value);if(existing){alert("Questo mese è già accreditato: usa lo Storico accrediti applicati.");return;}
       var zst=localSheetState(pgEntry.id),tag="zero:"+normalizeMonthName(zs.value);if(!zst.parsed||!zst.parsed.ok){alert("Prima incolla la Scheda Valori e clicca «Leggi Scheda e avvia i calcoli».");return;}refreshZeroPreview();if(!zst.generated||String(zst.generated.meseId||"")!==tag){alert("Prima genera il codice Scheda aggiornato per questo mese.");return;}
       var norm=normalizeMonthName(zs.value),mesi=pgEntry.data.MESI||[];for(var zi=0;zi<mesi.length;zi++){if(!isImportedStudentMonth(mesi[zi])&&normalizeMonthName(mesi[zi].nome)===norm){alert("Questo PG possiede già una CB per "+canonicalMonthLabel(zs.value)+": usa il calcolatore nella riga di quel Mese.");return;}}
-      var rec=refreshZeroPreview();if(!rec)return;if(!confirm("Confermi di aver già reincollato sul Forum la Scheda Valori aggiornata e di voler accreditare "+pgDisplayName(pgEntry)+" per "+rec.monthName+" con 0 post?"))return;zbtn.disabled=true;var base=normalizeStaffValues(tipo,zst.parsed.values||{});window.fbApplyStaffMonth(accreditiCollection,pgEntry.id,rk,"",rec,base,pgEntry.data&&pgEntry.data._dbRevision,null,true).then(function(res){if(res&&res.ok){promoteGeneratedSheet(pgEntry.id,tipo,tag);clearAccreditiCache(accreditiCollection,pgEntry.id);lastAccredited=null;openOnlyPg(null);operationNotice="✓ "+pgEntry.id+" — "+rec.monthName+" accreditato con 0 post. Puoi aprire il PG successivo.";renderApp();}else{zbtn.disabled=false;alert(applyErrorMessage(res&&res.code));}}).catch(function(e){console.error(e);zbtn.disabled=false;alert("Operazione interrotta. Controlla lo Storico prima di riprovare.");});
+      var rec=refreshZeroPreview();if(!rec)return;if(!confirm("Confermi di aver già reincollato sul Forum la Scheda Valori aggiornata e di voler accreditare "+pgDisplayName(pgEntry)+" per "+rec.monthName+" con 0 post?"))return;zbtn.disabled=true;var base=normalizeStaffValues(tipo,zst.parsed.values||{});window.fbApplyStaffMonth(accreditiCollection,pgEntry.id,rk,"",rec,base,pgEntry.data&&pgEntry.data._dbRevision,null,true).then(function(res){if(res&&res.ok){promoteGeneratedSheet(pgEntry.id,tipo,tag);clearAccreditiCache(accreditiCollection,pgEntry.id);lastAccredited=null;openOnlyPg(null);operationNotice="✓ "+pgEntry.id+" — "+rec.monthName+" accreditato con 0 post. Puoi aprire il PG successivo.";renderApp();restoreClosedPgPosition(pgEntry.id,accreditiCollection);}else{zbtn.disabled=false;alert(applyErrorMessage(res&&res.code));}}).catch(function(e){console.error(e);zbtn.disabled=false;alert("Operazione interrotta. Controlla lo Storico prima di riprovare.");});
     });
     card.appendChild(det);
   }
@@ -2990,9 +3017,12 @@
   }
 
   function buildPgCard(pgEntry,accreditiCollection){
-    var card=el("div","card pg-card"),mesi=Array.isArray(pgEntry.data.MESI)?pgEntry.data.MESI:[],header=el("button","pg-card-summary");header.type="button";header.setAttribute("aria-expanded",openPgCards[pgEntry.id]?"true":"false");var title=el("span","pg-card-name",pgDisplayName(pgEntry)),pendingBadge=el("span","pending-month-badge","");pendingBadge.style.display="none";var meta=el("span","pg-card-meta",mesi.length+" mesi · ultima modifica "+fmtDateTime(pgEntry.data&&pgEntry.data._lastModifiedAt));header.appendChild(title);header.appendChild(pendingBadge);if(pgEntry.data&&pgEntry.data.RICHIESTA_ELIMINAZIONE)header.appendChild(el("span","delete-request-badge","⚠ ELIMINAZIONE"));header.appendChild(meta);card.appendChild(header);
+    var card=el("div","card pg-card"),mesi=Array.isArray(pgEntry.data.MESI)?pgEntry.data.MESI:[],header=el("button","pg-card-summary");header.type="button";header.dataset.pgId=String(pgEntry.id);header.dataset.pgCollection=accreditiCollection;header.setAttribute("aria-expanded",openPgCards[pgEntry.id]?"true":"false");var title=el("span","pg-card-name",pgDisplayName(pgEntry)),pendingBadge=el("span","pending-month-badge","");pendingBadge.style.display="none";var meta=el("span","pg-card-meta",mesi.length+" mesi · ultima modifica "+fmtDateTime(pgEntry.data&&pgEntry.data._lastModifiedAt));header.appendChild(title);header.appendChild(pendingBadge);if(pgEntry.data&&pgEntry.data.RICHIESTA_ELIMINAZIONE)header.appendChild(el("span","delete-request-badge","⚠ ELIMINAZIONE"));header.appendChild(meta);card.appendChild(header);
     var body=el("div","pg-card-body");body.hidden=!openPgCards[pgEntry.id];card.appendChild(body);
     header.addEventListener(EV,function(){
+      /* Non correggere lo scroll di un accredito precedente se l'utente
+         ha già iniziato ad aprire/chiudere un'altra scheda. */
+      pgCreditScrollTicket++;
       var wasOpen=!!openPgCards[pgEntry.id];
       if(!wasOpen)delete staffTokenUsageCache[staffTokenCacheKey(pgEntry.id,accreditiCollection==="accrediti_adulti"?"adulto":"studente")];
       openOnlyPg(wasOpen?null:pgEntry.id);
@@ -3045,6 +3075,7 @@
               /* L'accredito modifica il solo documento accrediti: non serve
                  riscaricare tutte le schede PG. Il nuovo stato si leggerà al bisogno. */
               renderApp();
+              if(nuovo)restoreClosedPgPosition(pgEntry.id,accreditiCollection);
             }else{box.checked=!nuovo;box.disabled=false;if(res&&res.code!=="cancelled")alert(applyErrorMessage(res&&res.code));}}
           ).catch(function(e){console.error(e);box.checked=!nuovo;box.disabled=false;alert("Operazione interrotta. Controlla lo Storico prima di riprovare, per evitare un doppio accredito.");});});chk.appendChild(box);chk.appendChild(status);row.appendChild(chk);appendMonthCalculator(row,pgEntry,accreditiCollection,accreditiData,mese,tipoPg,postsMese,g,pp,box,status);}
         panels.credit.appendChild(row);})(ordered[m]);if(!rendered)panels.credit.appendChild(el("p","small-note",mode==="pending"?"✓ Nessun Mese da accreditare.":"Nessun Mese in questa vista."));
